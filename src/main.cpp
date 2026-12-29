@@ -515,7 +515,7 @@ struct Game {
 // ---- Sparrow atlas sprites (player-supplied art from SD card) ----
 struct AFrame { std::string name; int x,y,w,h,fx,fy,fw,fh; };
 struct Atlas { SDL_Texture* tex=nullptr; std::vector<AFrame> frames; bool tried=false; };
-static Atlas g_bf, g_dad, g_gf;
+static Atlas g_bf, g_dad, g_gf, g_notes;
 static std::map<std::string,Atlas> g_oppAtlases;
 static double g_nowMs = 0;
 static std::string lowerStr(std::string v){ for(char&c:v) c=tolower((unsigned char)c); return v; }
@@ -528,9 +528,9 @@ static void loadAtlas(Atlas& a, const std::vector<std::string>& names){
     if(a.tried) return; a.tried=true;
     const char* libs[]={"","preload/","shared/","week1/","week2/","week3/","week4/","week5/","week6/","week7/","weekend/"};
     const char* bases[]={"sd:/wiiu/apps/funkin/assets/","assets/","/vol/content/assets/"};
-    for(auto base:bases) for(auto lib:libs) for(auto& nm:names){
-        std::string png=std::string(base)+lib+"images/characters/"+nm+".png";
-        std::string xml=std::string(base)+lib+"images/characters/"+nm+".xml";
+    for(auto base:bases) for(auto lib:libs) for(auto& nm:names) for(const char* sub:{"images/characters/","images/"}){
+        std::string png=std::string(base)+lib+sub+nm+".png";
+        std::string xml=std::string(base)+lib+sub+nm+".xml";
         if(!fileExists(png)||!fileExists(xml)) continue;
         a.tex=IMG_LoadTexture(R,png.c_str());
         if(!a.tex) continue;
@@ -573,6 +573,27 @@ static bool drawAtlas(Atlas& a,const std::vector<std::string>& prefixes,int cx,i
     return true;
 }
 static const char* DIRN[4]={"LEFT","DOWN","UP","RIGHT"};
+static bool drawNoteSprite(int lane,int cx,int cy,int size,bool receptor,bool lit){
+    loadAtlas(g_notes,{"NOTE_assets","note_assets"});
+    if(!g_notes.tex) return false;
+    std::vector<std::string> pres;
+    if(receptor && lit) pres={std::string(DIRN[lane])+" confirm", std::string("arrow")+DIRN[lane]};
+    else if(receptor) pres={std::string(DIRN[lane])+" static","arrow static",std::string("arrow")+DIRN[lane]};
+    else pres={std::string("arrow")+DIRN[lane]};
+    for(auto& pre:pres){
+        std::string lp=lowerStr(pre);
+        for(auto& f:g_notes.frames){
+            if(lowerStr(f.name).rfind(lp,0)!=0) continue;
+            SDL_Rect src{f.x,f.y,f.w,f.h};
+            SDL_Rect dst{cx-size,cy-size,size*2,size*2};
+            if(receptor && !lit) SDL_SetTextureAlphaMod(g_notes.tex,140);
+            SDL_RenderCopy(R,g_notes.tex,&src,&dst);
+            SDL_SetTextureAlphaMod(g_notes.tex,255);
+            return true;
+        }
+    }
+    return false;
+}
 
 static std::map<std::string,SDL_Texture*> g_stageTex;
 static bool g_stageTried = false;
@@ -719,7 +740,7 @@ static void render(Game& g) {
             for (int l = 0; l < 4; l++) {
                 int x = baseX + l * 110;
                 bool lit = g.posMs - g.flash[side][l] < 150 || (side == 1 && g.held[l]);
-                arrow(x, recY, noteSize, l, lit ? LANE_COL[l] : Color{120, 120, 140}, lit);
+                if (!drawNoteSprite(l, x, recY, noteSize, true, lit)) arrow(x, recY, noteSize, l, lit ? LANE_COL[l] : Color{120, 120, 140}, lit);
             }
         }
         for (auto& n : g.cur.notes) {
@@ -736,7 +757,7 @@ static void render(Game& g) {
                 rect(x - 10, y - tail, 20, tail, tc);
                 SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_NONE);
             }
-            arrow(x, y, noteSize, n.lane, n.missed ? Color{90, 90, 90} : LANE_COL[n.lane], true);
+            if (n.missed || !drawNoteSprite(n.lane, x, y, noteSize, false, false)) arrow(x, y, noteSize, n.lane, n.missed ? Color{90, 90, 90} : LANE_COL[n.lane], true);
         }
         if (g.posMs - g.judgeAt < 220 && (g.judge == "SICK!" || g.judge == "GOOD")) {
             int rr = 30 + (int)((g.posMs - g.judgeAt) / 220.0 * 46);
