@@ -12,12 +12,16 @@ Funkin' Crew code or assets are in this repo. Friday Night Funkin' is
 - Controls: D-pad or A/B/X/Y diamond (GamePad/Pro Controller), arrows/DFJK
   on keyboard; Start pauses
 - Built-in demo charts + synth backing track, so it plays with zero game files
-- Legacy chart loader: drop real charts at
-  `sd:/wiiu/apps/funkin/assets/data/<song>/<song>.json`
-  (also `-hard`/`-normal`/`-easy` suffixes) and they are used automatically
+- Real songs from your own game files on the SD card (never in this repo):
+  - Legacy: `assets/data/<song>/<song>.json` + `assets/songs/<song>/Inst.ogg`
+    and `Voices.ogg`
+  - V-Slice (0.8.x): `assets/data/songs/<song>/<song>-chart.json` +
+    `assets/songs/<song>/Inst.ogg`, `Voices-bf.ogg`, `Voices-<opponent>.ogg`
+  - all under `sd:/wiiu/apps/funkin/`; OGG playback via SDL2_mixer,
+    synth demo track is used when no files are present
 
 ## Roadmap
-1. Real audio: OGG instrumental + vocals via SDL2_mixer, audio-clock sync
+1. Difficulty select + scroll speed from chart metadata
 2. Sprite atlas characters/stages from player-supplied assets
 3. Story mode weeks, difficulty select, save data (scores/unlocks)
 4. V-Slice chart format + mod folder support

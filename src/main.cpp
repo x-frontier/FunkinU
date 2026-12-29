@@ -2,6 +2,7 @@
 // Our own port: no Funkin' Crew code or assets are included in this repo.
 // Game files (charts/audio/art) are supplied by the player on the SD card.
 #include <SDL2/SDL.h>
+#include <SDL2/SDL_mixer.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -146,6 +147,57 @@ static bool parseLegacyChart(const std::string& js, Song& song) {
     return true;
 }
 
+
+// V-Slice chart: {"notes":{"easy":[...],"normal":[...],"hard":[...]},
+// "scrollSpeed":{...},"events":[...]} note = {"t":ms,"d":0-7,"l":sustainMs}
+// d 0-3 opponent lanes, 4-7 player lanes (lane = d % 4).
+static bool parseVSliceChart(const std::string& js, Song& song) {
+    size_t notesPos = js.find("\"notes\"");
+    if (notesPos == std::string::npos) return false;
+    size_t diffPos = js.find("\"normal\"", notesPos);
+    if (diffPos == std::string::npos) diffPos = js.find("\"hard\"", notesPos);
+    if (diffPos == std::string::npos) diffPos = js.find("\"easy\"", notesPos);
+    if (diffPos == std::string::npos) return false;
+    size_t open = js.find('[', diffPos);
+    if (open == std::string::npos) return false;
+    int depth = 0; size_t i = open; bool any = false;
+    for (; i < js.size(); i++) {
+        char c = js[i];
+        if (c == '[') depth++;
+        else if (c == ']') { if (--depth == 0) break; }
+        else if (c == '{' && depth == 1) {
+            size_t close = js.find('}', i);
+            if (close == std::string::npos) break;
+            std::string obj = js.substr(i, close - i + 1);
+            auto field = [&](const char* key, double& out) {
+                size_t p = obj.find(key);
+                if (p == std::string::npos) return false;
+                size_t colon = obj.find(':', p);
+                if (colon == std::string::npos) return false;
+                out = std::atof(obj.c_str() + colon + 1);
+                return true;
+            };
+            double t = 0, d = 0, l = 0;
+            if (field("\"t\"", t) && field("\"d\"", d)) {
+                field("\"l\"", l);
+                int dir = (int)d;
+                if (dir >= 0 && dir <= 7) {
+                    Note n; n.time = t; n.lane = dir % 4;
+                    n.player = dir >= 4; n.sustain = l;
+                    song.notes.push_back(n); any = true;
+                }
+            }
+            i = close;
+        }
+    }
+    if (!any) return false;
+    std::sort(song.notes.begin(), song.notes.end(),
+              [](const Note& a, const Note& b) { return a.time < b.time; });
+    song.lengthMs = song.notes.back().time + 4000;
+    song.fromFile = true;
+    return true;
+}
+
 // Built-in demo chart so the engine is playable with zero game files.
 static Song demoSong(const std::string& name, const std::string& id, double bpm, int seed) {
     Song s; s.name = name; s.id = id; s.bpm = bpm;
@@ -201,6 +253,10 @@ static bool tryLoadChart(Song& song) {
             Song probe = song; probe.notes.clear();
             if (parseLegacyChart(readFile(base + suf), probe)) { song = probe; return true; }
         }
+        // V-Slice: assets/data/songs/<id>/<id>-chart.json
+        Song probe = song; probe.notes.clear();
+        std::string vs = std::string(root) + "songs/" + song.id + "/" + song.id + "-chart.json";
+        if (parseVSliceChart(readFile(vs), probe)) { song = probe; return true; }
     }
     return false;
 }
@@ -210,6 +266,22 @@ static volatile double g_songMs = -2000;
 static volatile double g_bpm = 120;
 static volatile bool g_playing = false;
 static SDL_AudioDeviceID g_audio = 0;
+// Real song audio (player-supplied OGGs), when present on the SD card.
+static Mix_Music* g_inst = nullptr;
+static Mix_Chunk* g_voices = nullptr;
+static Mix_Chunk* g_voicesOpp = nullptr;
+static bool g_realAudio = false;
+static bool g_audioStarted = false;
+static std::string findSongFile(const std::string& id, const std::string& file) {
+    const char* roots[] = {"assets/songs/", "sd:/wiiu/apps/funkin/assets/songs/",
+                           "/vol/content/assets/songs/"};
+    for (const char* root : roots) {
+        std::string p = std::string(root) + id + "/" + file;
+        std::ifstream in(p);
+        if (in) return p;
+    }
+    return "";
+}
 
 static void audioCb(void*, Uint8* stream, int len) {
     Sint16* out = (Sint16*)stream;
@@ -298,10 +370,35 @@ struct Game {
         posMs = -2000; paused = false;
         score = combo = maxCombo = misses = sick = good = bad = shit = 0;
         health = 1.0; judge.clear();
-        g_bpm = cur.bpm; g_songMs = posMs; g_playing = true;
+        g_bpm = cur.bpm; g_songMs = posMs;
+        // Load real instrumental + vocals if the player supplied them.
+        if (g_inst) { Mix_FreeMusic(g_inst); g_inst = nullptr; }
+        if (g_voices) { Mix_FreeChunk(g_voices); g_voices = nullptr; }
+        if (g_voicesOpp) { Mix_FreeChunk(g_voicesOpp); g_voicesOpp = nullptr; }
+        g_realAudio = false; g_audioStarted = false;
+        std::string instPath = findSongFile(cur.id, "Inst.ogg");
+        if (!instPath.empty()) {
+            g_inst = Mix_LoadMUS(instPath.c_str());
+            for (const char* v : {"Voices.ogg", "Voices-bf.ogg", "Voices-player.ogg"}) {
+                std::string voxPath = findSongFile(cur.id, v);
+                if (!voxPath.empty()) { g_voices = Mix_LoadWAV(voxPath.c_str()); break; }
+            }
+            for (const char* v : {"Voices-opponent.ogg", "Voices-dad.ogg", "Voices-gf.ogg",
+                                  "Voices-pico.ogg", "Voices-mom.ogg", "Voices-senpai.ogg",
+                                  "Voices-spirit.ogg", "Voices-tankman.ogg", "Voices-skid.ogg"}) {
+                std::string voxPath = findSongFile(cur.id, v);
+                if (!voxPath.empty()) { g_voicesOpp = Mix_LoadWAV(voxPath.c_str()); break; }
+            }
+            g_realAudio = g_inst != nullptr;
+        }
+        g_playing = !g_realAudio;  // synth only when no real audio
         state = State::Play;
     }
-    void endSong() { g_playing = false; state = State::Results; }
+    void endSong() {
+        g_playing = false;
+        Mix_HaltMusic(); Mix_HaltChannel(-1);
+        state = State::Results;
+    }
 
     void pressLane(int lane) {
         held[lane] = true;
@@ -329,6 +426,12 @@ struct Game {
         if (state != State::Play || paused) return;
         posMs += dtMs;
         g_songMs = posMs;
+        if (g_realAudio && !g_audioStarted && posMs >= 0) {
+            g_audioStarted = true;
+            Mix_PlayMusic(g_inst, 1);
+            if (g_voices) Mix_PlayChannel(0, g_voices, 0);
+            if (g_voicesOpp) Mix_PlayChannel(1, g_voicesOpp, 0);
+        }
         for (auto& n : cur.notes) {
             if (!n.player && !n.hit && posMs >= n.time) {
                 n.hit = true; flash[0][n.lane] = posMs;
@@ -432,7 +535,7 @@ static void render(Game& g) {
              g.health > 0.7 ? Color{18, 255, 5} : Color{249, 57, 63});
         text(40, 640, "SCORE " + std::to_string(g.score), 5, {255, 255, 255});
         text(40, 680, "MISSES " + std::to_string(g.misses), 4, {200, 200, 220});
-        textC(W / 2, 24, g.cur.name + (g.cur.fromFile ? "" : " (DEMO CHART)"), 4, {200, 200, 220});
+        textC(W / 2, 24, g.cur.name + (g_realAudio ? "" : " (DEMO)"), 4, {200, 200, 220});
         if (g.paused) {
             rect(0, 0, W, H, {0, 0, 0, 160});
             textC(W / 2, 320, "PAUSED", 12, {255, 255, 255});
@@ -474,6 +577,8 @@ int main(int, char**) {
     want.samples = 1024; want.callback = audioCb;
     g_audio = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
     if (g_audio) SDL_PauseAudioDevice(g_audio, 0);
+    Mix_OpenAudio(48000, AUDIO_S16SYS, 2, 2048);
+    Mix_Init(MIX_INIT_OGG);
 
     Game g;
     g.songs = songList();
@@ -527,8 +632,15 @@ int main(int, char**) {
                             e.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_DOWN);
 
             if (g.state == State::Play) {
-                if (pauseBtn && down) g.paused = !g.paused;
-                else if (g.paused && back && down) { g_playing = false; g.state = State::Menu; }
+                if (pauseBtn && down) {
+                    g.paused = !g.paused;
+                    if (g.paused) { Mix_PauseMusic(); Mix_Pause(-1); }
+                    else { Mix_ResumeMusic(); Mix_Resume(-1); }
+                }
+                else if (g.paused && back && down) {
+                    g_playing = false; Mix_HaltMusic(); Mix_HaltChannel(-1);
+                    g.state = State::Menu;
+                }
                 else if (!g.paused && lane >= 0) {
                     if (down) g.pressLane(lane); else g.releaseLane(lane);
                 }
@@ -548,6 +660,7 @@ int main(int, char**) {
         render(g);
         SDL_Delay(1);
     }
+    Mix_CloseAudio();
     if (g_audio) SDL_CloseAudioDevice(g_audio);
     SDL_DestroyRenderer(R);
     SDL_DestroyWindow(win);
