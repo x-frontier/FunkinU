@@ -246,7 +246,16 @@ static std::vector<Song> songList() {
 //   assets/data/<id>/<id>.json   (legacy)  or  <id>-hard.json etc.
 static bool tryLoadChart(Song& song) {
     const char* roots[] = {"assets/data/", "sd:/wiiu/apps/funkin/assets/data/",
-                           "/vol/content/assets/data/"};
+                           "/vol/content/assets/data/",
+                           "sd:/wiiu/apps/funkin/assets/preload/data/",
+                           "sd:/wiiu/apps/funkin/assets/week1/data/",
+                           "sd:/wiiu/apps/funkin/assets/week2/data/",
+                           "sd:/wiiu/apps/funkin/assets/week3/data/",
+                           "sd:/wiiu/apps/funkin/assets/week4/data/",
+                           "sd:/wiiu/apps/funkin/assets/week5/data/",
+                           "sd:/wiiu/apps/funkin/assets/week6/data/",
+                           "sd:/wiiu/apps/funkin/assets/week7/data/",
+                           "sd:/wiiu/apps/funkin/assets/weekend/data/"};
     for (const char* root : roots) {
         std::string base = std::string(root) + song.id + "/" + song.id;
         for (const char* suf : {".json", "-hard.json", "-normal.json", "-easy.json"}) {
@@ -274,7 +283,16 @@ static bool g_realAudio = false;
 static bool g_audioStarted = false;
 static std::string findSongFile(const std::string& id, const std::string& file) {
     const char* roots[] = {"assets/songs/", "sd:/wiiu/apps/funkin/assets/songs/",
-                           "/vol/content/assets/songs/"};
+                           "/vol/content/assets/songs/",
+                           "sd:/wiiu/apps/funkin/assets/preload/songs/",
+                           "sd:/wiiu/apps/funkin/assets/week1/songs/",
+                           "sd:/wiiu/apps/funkin/assets/week2/songs/",
+                           "sd:/wiiu/apps/funkin/assets/week3/songs/",
+                           "sd:/wiiu/apps/funkin/assets/week4/songs/",
+                           "sd:/wiiu/apps/funkin/assets/week5/songs/",
+                           "sd:/wiiu/apps/funkin/assets/week6/songs/",
+                           "sd:/wiiu/apps/funkin/assets/week7/songs/",
+                           "sd:/wiiu/apps/funkin/assets/weekend/songs/"};
     for (const char* root : roots) {
         std::string p = std::string(root) + id + "/" + file;
         std::ifstream in(p);
