@@ -3,7 +3,6 @@
 // Game files (charts/audio/art) are supplied by the player on the SD card.
 #include <SDL2/SDL.h>
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -207,21 +206,21 @@ static bool tryLoadChart(Song& song) {
 }
 
 // ---- audio: synth backing track until real OGG playback lands ----
-static std::atomic<double> g_songMs{-2000};
-static std::atomic<double> g_bpm{120};
-static std::atomic<bool> g_playing{false};
+static volatile double g_songMs = -2000;
+static volatile double g_bpm = 120;
+static volatile bool g_playing = false;
 static SDL_AudioDeviceID g_audio = 0;
 
 static void audioCb(void*, Uint8* stream, int len) {
     Sint16* out = (Sint16*)stream;
     int frames = len / 4;  // stereo 16-bit
     static double phase = 0;
-    double ms = g_songMs.load();
-    double beatMs = 60000.0 / g_bpm.load();
+    double ms = g_songMs;
+    double beatMs = 60000.0 / g_bpm;
     for (int i = 0; i < frames; i++) {
         double t = ms + i * 1000.0 / 48000.0;
         double v = 0;
-        if (g_playing.load() && t >= 0) {
+        if (g_playing && t >= 0) {
             double beatPos = std::fmod(t, beatMs) / beatMs;
             int beatIdx = (int)(t / beatMs);
             // kick-ish thump on the beat, hat tick off-beat, bass line
