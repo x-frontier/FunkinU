@@ -3,6 +3,7 @@
 // Game files (charts/audio/art) are supplied by the player on the SD card.
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_mixer.h>
+#include <SDL2/SDL_image.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -77,7 +78,8 @@ struct Note {
     bool hit = false, missed = false, holding = false;
 };
 struct Song {
-    std::string name, id;
+    std::string name, id, opponent = "dad";
+    double scroll = 1.0;
     double bpm = 120;
     std::vector<Note> notes;
     double lengthMs = 60000;
@@ -151,12 +153,22 @@ static bool parseLegacyChart(const std::string& js, Song& song) {
 // V-Slice chart: {"notes":{"easy":[...],"normal":[...],"hard":[...]},
 // "scrollSpeed":{...},"events":[...]} note = {"t":ms,"d":0-7,"l":sustainMs}
 // d 0-3 opponent lanes, 4-7 player lanes (lane = d % 4).
-static bool parseVSliceChart(const std::string& js, Song& song) {
+static bool parseVSliceChart(const std::string& js, Song& song, int diff = 1) {
     size_t notesPos = js.find("\"notes\"");
     if (notesPos == std::string::npos) return false;
-    size_t diffPos = js.find("\"normal\"", notesPos);
+    const char* diffNames[3] = {"\"easy\"", "\"normal\"", "\"hard\""};
+    size_t diffPos = js.find(diffNames[diff], notesPos);
+    if (diffPos == std::string::npos) diffPos = js.find("\"normal\"", notesPos);
     if (diffPos == std::string::npos) diffPos = js.find("\"hard\"", notesPos);
     if (diffPos == std::string::npos) diffPos = js.find("\"easy\"", notesPos);
+    size_t sp = js.find("\"scrollSpeed\"");
+    if (sp != std::string::npos) {
+        size_t dp = js.find(diffNames[diff], sp);
+        if (dp != std::string::npos) {
+            size_t colon = js.find(':', dp);
+            if (colon != std::string::npos) song.scroll = std::atof(js.c_str() + colon + 1);
+        }
+    }
     if (diffPos == std::string::npos) return false;
     size_t open = js.find('[', diffPos);
     if (open == std::string::npos) return false;
@@ -223,28 +235,30 @@ static Song demoSong(const std::string& name, const std::string& id, double bpm,
 }
 
 static std::vector<Song> songList() {
-    struct Def { const char* name; const char* id; double bpm; };
+    struct Def { const char* name; const char* id; double bpm; const char* opp; };
     static const Def defs[] = {
-        {"BOPEEBO", "bopeebo", 100}, {"FRESH", "fresh", 120},
-        {"DADBATTLE", "dadbattle", 180}, {"SPOOKEEZ", "spookeez", 150},
-        {"SOUTH", "south", 180}, {"PICO", "pico", 150},
-        {"PHILLY NICE", "philly", 175}, {"BLAMMED", "blammed", 165},
-        {"SATIN PANTIES", "satin-panties", 110}, {"HIGH", "high", 145},
-        {"MILF", "milf", 180}, {"COCOA", "cocoa", 130},
-        {"EGGNOG", "eggnog", 150}, {"WINTER HORRORLAND", "winter-horrorland", 140},
-        {"SENPAI", "senpai", 105}, {"ROSES", "roses", 105},
-        {"THORNS", "thorns", 140}, {"UGH", "ugh", 160},
-        {"GUNS", "guns", 160}, {"STRESS", "stress", 160},
+        {"BOPEEBO", "bopeebo", 100, "dad"}, {"FRESH", "fresh", 120, "dad"},
+        {"DADBATTLE", "dadbattle", 180, "dad"}, {"SPOOKEEZ", "spookeez", 150, "spooky"},
+        {"SOUTH", "south", 180, "spooky"}, {"PICO", "pico", 150, "pico"},
+        {"PHILLY NICE", "philly", 175, "pico"}, {"BLAMMED", "blammed", 165, "pico"},
+        {"SATIN PANTIES", "satin-panties", 110, "mom"}, {"HIGH", "high", 145, "mom"},
+        {"MILF", "milf", 180, "mom"}, {"COCOA", "cocoa", 130, "parents"},
+        {"EGGNOG", "eggnog", 150, "parents"}, {"WINTER HORRORLAND", "winter-horrorland", 140, "monster"},
+        {"SENPAI", "senpai", 105, "senpai"}, {"ROSES", "roses", 105, "senpai"},
+        {"THORNS", "thorns", 140, "spirit"}, {"UGH", "ugh", 160, "tankman"},
+        {"GUNS", "guns", 160, "tankman"}, {"STRESS", "stress", 160, "tankman"},
+        {"DARNELL", "darnell", 145, "darnell"}, {"LIT UP", "lit-up", 145, "darnell"},
+        {"2HOT", "2hot", 145, "nene"},
     };
     std::vector<Song> out;
     int i = 0;
-    for (auto& d : defs) out.push_back(demoSong(d.name, d.id, d.bpm, ++i));
+    for (auto& d : defs) { Song sg = demoSong(d.name, d.id, d.bpm, ++i); sg.opponent = d.opp; out.push_back(sg); }
     return out;
 }
 
 // Try to load a real chart from the SD card layout:
 //   assets/data/<id>/<id>.json   (legacy)  or  <id>-hard.json etc.
-static bool tryLoadChart(Song& song) {
+static bool tryLoadChart(Song& song, int diff = 1) {
     const char* roots[] = {"assets/data/", "sd:/wiiu/apps/funkin/assets/data/",
                            "/vol/content/assets/data/",
                            "sd:/wiiu/apps/funkin/assets/preload/data/",
@@ -258,14 +272,17 @@ static bool tryLoadChart(Song& song) {
                            "sd:/wiiu/apps/funkin/assets/weekend/data/"};
     for (const char* root : roots) {
         std::string base = std::string(root) + song.id + "/" + song.id;
-        for (const char* suf : {".json", "-hard.json", "-normal.json", "-easy.json"}) {
+        const char* sufs[3][4] = {{"-easy.json",".json","-normal.json","-hard.json"},
+                                   {".json","-normal.json","-hard.json","-easy.json"},
+                                   {"-hard.json",".json","-normal.json","-easy.json"}};
+        for (const char* suf : sufs[diff]) {
             Song probe = song; probe.notes.clear();
             if (parseLegacyChart(readFile(base + suf), probe)) { song = probe; return true; }
         }
         // V-Slice: assets/data/songs/<id>/<id>-chart.json
         Song probe = song; probe.notes.clear();
         std::string vs = std::string(root) + "songs/" + song.id + "/" + song.id + "-chart.json";
-        if (parseVSliceChart(readFile(vs), probe)) { song = probe; return true; }
+        if (parseVSliceChart(readFile(vs), probe, diff)) { song = probe; return true; }
     }
     return false;
 }
@@ -273,6 +290,7 @@ static bool tryLoadChart(Song& song) {
 // ---- audio: synth backing track until real OGG playback lands ----
 static volatile double g_songMs = -2000;
 static volatile double g_bpm = 120;
+static std::string g_opponent = "dad";
 static volatile bool g_playing = false;
 static SDL_AudioDeviceID g_audio = 0;
 // Real song audio (player-supplied OGGs), when present on the SD card.
@@ -369,6 +387,26 @@ struct Game {
     State state = State::Title;
     std::vector<Song> songs;
     int sel = 0;
+    int diff = 1;
+    double offsetMs = 0;                 // 0 easy, 1 normal, 2 hard
+    bool storyMode = false;
+    int weekSel = 0, storyIdx = 0;
+    std::map<std::string,int> best;
+    void loadBest() {
+        for (const char* p : {"sd:/wiiu/apps/funkin/scores.txt", "scores.txt"}) {
+            std::ifstream in(p); std::string id; int sc;
+            while (in >> id >> sc) best[id] = sc;
+            if (!best.empty()) return;
+        }
+    }
+    void saveBest() {
+        for (const char* p : {"sd:/wiiu/apps/funkin/scores.txt", "scores.txt"}) {
+            std::ofstream out(p);
+            if (!out) continue;
+            for (auto& kv : best) out << kv.first << " " << kv.second << "\n";
+            return;
+        }
+    }
     Song cur;
     double posMs = -2000, lastTick = 0;
     bool paused = false;
@@ -383,12 +421,12 @@ struct Game {
 
     void startSong() {
         cur = songs[sel];
-        tryLoadChart(cur);
+        tryLoadChart(cur, diff);
         for (auto& n : cur.notes) { n.hit = n.missed = n.holding = false; }
         posMs = -2000; paused = false;
         score = combo = maxCombo = misses = sick = good = bad = shit = 0;
         health = 1.0; judge.clear();
-        g_bpm = cur.bpm; g_songMs = posMs;
+        g_opponent = cur.opponent; g_bpm = cur.bpm; g_songMs = posMs;
         // Load real instrumental + vocals if the player supplied them.
         if (g_inst) { Mix_FreeMusic(g_inst); g_inst = nullptr; }
         if (g_voices) { Mix_FreeChunk(g_voices); g_voices = nullptr; }
@@ -413,6 +451,7 @@ struct Game {
         state = State::Play;
     }
     void endSong() {
+        if (score > best[cur.id]) { best[cur.id] = score; saveBest(); }
         g_playing = false;
         Mix_HaltMusic(); Mix_HaltChannel(-1);
         state = State::Results;
@@ -424,11 +463,11 @@ struct Game {
         Note* best = nullptr; double bestDt = 1e9;
         for (auto& n : cur.notes) {
             if (!n.player || n.hit || n.missed || n.lane != lane) continue;
-            double dt = std::fabs(n.time - posMs);
+            double dt = std::fabs(n.time - (posMs + offsetMs));
             if (dt < bestDt) { bestDt = dt; best = &n; }
         }
         if (!best || bestDt > 180) return;  // ghost tap, no penalty (FNF style)
-        best->hit = true;
+        best->hit = true; Mix_Volume(0, MIX_MAX_VOLUME);
         if (best->sustain > 0) best->holding = true;
         combo++; maxCombo = std::max(maxCombo, combo);
         if (bestDt <= 45) { judge = "SICK!"; sick++; score += 350; health += 0.04; }
@@ -462,8 +501,8 @@ struct Game {
                     n.holding = false; n.missed = true; misses++; combo = 0; health -= 0.06;
                 }
             }
-            if (n.player && !n.hit && !n.missed && posMs - n.time > 180) {
-                n.missed = true; misses++; combo = 0; health -= 0.09;
+            if (n.player && !n.hit && !n.missed && posMs + offsetMs - n.time > 180) {
+                n.missed = true; misses++; combo = 0; health -= 0.09; Mix_Volume(0, 0);
                 judge = "MISS"; judgeAt = posMs;
             }
         }
@@ -472,19 +511,165 @@ struct Game {
     }
 };
 
+
+// ---- Sparrow atlas sprites (player-supplied art from SD card) ----
+struct AFrame { std::string name; int x,y,w,h,fx,fy,fw,fh; };
+struct Atlas { SDL_Texture* tex=nullptr; std::vector<AFrame> frames; bool tried=false; };
+static Atlas g_bf, g_dad, g_gf;
+static std::map<std::string,Atlas> g_oppAtlases;
+static double g_nowMs = 0;
+static std::string lowerStr(std::string v){ for(char&c:v) c=tolower((unsigned char)c); return v; }
+static bool fileExists(const std::string& p){ std::ifstream f(p); return f.good(); }
+static int xmlAttrInt(const std::string& tag,const char* key,int dflt){
+    std::string k=std::string(key)+"=\""; size_t p=tag.find(k);
+    if(p==std::string::npos) return dflt; return std::atoi(tag.c_str()+p+k.size());
+}
+static void loadAtlas(Atlas& a, const std::vector<std::string>& names){
+    if(a.tried) return; a.tried=true;
+    const char* libs[]={"","preload/","shared/","week1/","week2/","week3/","week4/","week5/","week6/","week7/","weekend/"};
+    const char* bases[]={"sd:/wiiu/apps/funkin/assets/","assets/","/vol/content/assets/"};
+    for(auto base:bases) for(auto lib:libs) for(auto& nm:names){
+        std::string png=std::string(base)+lib+"images/characters/"+nm+".png";
+        std::string xml=std::string(base)+lib+"images/characters/"+nm+".xml";
+        if(!fileExists(png)||!fileExists(xml)) continue;
+        a.tex=IMG_LoadTexture(R,png.c_str());
+        if(!a.tex) continue;
+        std::ifstream in(xml); std::stringstream ss; ss<<in.rdbuf();
+        std::string doc=ss.str(); size_t p=0;
+        while((p=doc.find("<SubTexture",p))!=std::string::npos){
+            size_t e=doc.find('>',p); if(e==std::string::npos) break;
+            std::string tag=doc.substr(p,e-p); p=e;
+            size_t np=tag.find("name=\""); if(np==std::string::npos) continue;
+            size_t ne=tag.find('"',np+6); if(ne==std::string::npos) continue;
+            AFrame f; f.name=tag.substr(np+6,ne-np-6);
+            f.x=xmlAttrInt(tag,"x",0); f.y=xmlAttrInt(tag,"y",0);
+            f.w=xmlAttrInt(tag,"width",0); f.h=xmlAttrInt(tag,"height",0);
+            f.fx=xmlAttrInt(tag,"frameX",0); f.fy=xmlAttrInt(tag,"frameY",0);
+            f.fw=xmlAttrInt(tag,"frameWidth",f.w); f.fh=xmlAttrInt(tag,"frameHeight",f.h);
+            if(f.w>0&&f.h>0) a.frames.push_back(f);
+        }
+        if(!a.frames.empty()) return;
+        SDL_DestroyTexture(a.tex); a.tex=nullptr;
+    }
+}
+static bool drawAtlas(Atlas& a,const std::vector<std::string>& prefixes,int cx,int groundY,int targetH){
+    if(!a.tex) return false;
+    std::vector<const AFrame*> sel;
+    for(auto& pre:prefixes){
+        sel.clear();
+        std::string lp=lowerStr(pre);
+        for(auto& f:a.frames) if(lowerStr(f.name).rfind(lp,0)==0) sel.push_back(&f);
+        if(!sel.empty()) break;
+    }
+    if(sel.empty()) return false;
+    std::sort(sel.begin(),sel.end(),[](const AFrame* x,const AFrame* y){return x->name<y->name;});
+    int idx=(int)(g_nowMs/1000.0*24.0)%(int)sel.size();
+    const AFrame& f=*sel[idx];
+    double scale=(double)targetH/std::max(1,f.fh);
+    SDL_Rect src{f.x,f.y,f.w,f.h};
+    SDL_Rect dst{cx-(int)(f.fw*scale/2)-(int)(f.fx*scale),groundY-(int)(f.fh*scale)-(int)(f.fy*scale),
+                 (int)(f.w*scale),(int)(f.h*scale)};
+    SDL_RenderCopy(R,a.tex,&src,&dst);
+    return true;
+}
+static const char* DIRN[4]={"LEFT","DOWN","UP","RIGHT"};
+
+static std::map<std::string,SDL_Texture*> g_stageTex;
+static bool g_stageTried = false;
+static SDL_Texture* loadStageTex(const std::vector<std::string>& names){
+    const char* libs[]={"","preload/","shared/","week1/","week2/","week3/","week4/","week5/","week6/","week7/","weekend/"};
+    const char* bases[]={"sd:/wiiu/apps/funkin/assets/","assets/","/vol/content/assets/"};
+    for(auto base:bases) for(auto lib:libs) for(auto& nm:names){
+        std::string p=std::string(base)+lib+"images/"+nm+".png";
+        if(fileExists(p)){ SDL_Texture* t=IMG_LoadTexture(R,p.c_str()); if(t) return t; }
+    }
+    return nullptr;
+}
+static void drawStageBg(){
+    if(!g_stageTried){ g_stageTried=true;
+        g_stageTex["back"]=loadStageTex({"stageback","stage/stageback","backgrounds/stageback"});
+        g_stageTex["front"]=loadStageTex({"stagefront","stage/stagefront","backgrounds/stagefront"});
+        g_stageTex["curtains"]=loadStageTex({"stagecurtains","stage/stagecurtains"});
+    }
+    if(g_stageTex["back"]){ SDL_Rect d{0,0,W,H}; SDL_RenderCopy(R,g_stageTex["back"],nullptr,&d); }
+    if(g_stageTex["front"]){ SDL_Rect d{0,430,W,290}; SDL_RenderCopy(R,g_stageTex["front"],nullptr,&d); }
+    if(g_stageTex["curtains"]){ SDL_Rect d{0,0,W,300}; SDL_RenderCopy(R,g_stageTex["curtains"],nullptr,&d); }
+}
+// Menu music + UI sounds from player-supplied assets.
+static Mix_Music* g_menuMusic = nullptr;
+static bool g_menuTried = false, g_menuPlaying = false;
+static std::map<std::string,Mix_Chunk*> g_sfx;
+static std::string findAssetFile(const std::string& rel){
+    const char* libs[]={"","preload/","shared/","week1/","week7/","weekend/"};
+    const char* bases[]={"sd:/wiiu/apps/funkin/assets/","assets/","/vol/content/assets/"};
+    for(auto base:bases) for(auto lib:libs){
+        std::string p=std::string(base)+lib+rel;
+        if(fileExists(p)) return p;
+    }
+    return "";
+}
+static void playSfx(const std::string& name){
+    auto it=g_sfx.find(name);
+    if(it==g_sfx.end()){
+        std::string p=findAssetFile("sounds/"+name+".ogg");
+        g_sfx[name]=p.empty()?nullptr:Mix_LoadWAV(p.c_str());
+        it=g_sfx.find(name);
+    }
+    if(it->second) Mix_PlayChannel(7,it->second,0);
+}
+static void menuMusic(bool on){
+    if(on && !g_menuPlaying){
+        if(!g_menuTried){ g_menuTried=true;
+            std::string p=findAssetFile("music/freakyMenu.ogg");
+            if(!p.empty()) g_menuMusic=Mix_LoadMUS(p.c_str());
+        }
+        if(g_menuMusic && !Mix_PlayingMusic()){ Mix_PlayMusic(g_menuMusic,-1); g_menuPlaying=true; }
+    } else if(!on && g_menuPlaying){ Mix_HaltMusic(); g_menuPlaying=false; }
+}
 static void drawStage(double beatPhase, int singP, int singO) {
     rect(0, 0, W, H, {24, 16, 48});
+    drawStageBg();
     for (int i = 0; i < 40; i++)  // stage lights
         rect((i * 173) % W, (i * 97) % 260, 4, 4, {255, 240, 180});
     rect(0, 560, W, 160, {52, 32, 92});
     rect(0, 560, W, 6, {255, 209, 102});
-    character(300, 560, 2, {90, 60, 160}, {240, 200, 170}, singO, beatPhase);   // opponent
-    character(640, 545, 2, {220, 60, 90}, {240, 200, 170}, -1, beatPhase + 1);  // girlfriend
-    character(980, 560, 2, {40, 160, 220}, {240, 200, 170}, singP, beatPhase);  // boyfriend
+    loadAtlas(g_bf,{"BOYFRIEND","bf","BF"});
+    struct OppDef{const char* id; std::vector<std::string> files; std::vector<std::string> idle; std::vector<std::string> sing;};
+    static const std::vector<OppDef> oppDefs = {
+        {"dad",{"DADDY_DEAREST","dad"},{"Dad idle dance","Dad idle"},{"Dad sing "}},
+        {"spooky",{"spooky_kids_assets","SPOOKY_KIDS"},{"spooky dance idle","spooky idle"},{"spooky sing "}},
+        {"pico",{"Pico_FNF_assetss","Pico"},{"Pico Idle Dance","Pico idle"},{"Pico NOTE ","Pico sing "}},
+        {"mom",{"MOM","mom"},{"Mom Idle","Mom idle dance"},{"Mom sing "}},
+        {"parents",{"parentsChill","parents"},{"Dad Christmas Idle","Parents Idle"},{"Dad Christmas sing ","Parents sing "}},
+        {"monster",{"Monster_Assets","monster"},{"monster idle","Monster idle"},{"monster sing ","Monster sing "}},
+        {"senpai",{"senpai","SENPAI"},{"Senpai Idle","senpai idle"},{"SENPAI NOTE ","Senpai sing "}},
+        {"spirit",{"spirit","SPIRIT"},{"Spirit Idle","spirit idle"},{"Spirit sing ","SPIRIT NOTE "}},
+        {"tankman",{"tankmanCaptain","Tankman"},{"Tankman Idle","tankman idle"},{"Tankman sing "}},
+        {"darnell",{"darnell","Darnell"},{"Darnell Idle","darnell idle"},{"Darnell sing "}},
+        {"nene",{"nene","Nene"},{"Nene Idle","nene idle"},{"Nene sing "}},
+    };
+    const OppDef* od = &oppDefs[0];
+    for (auto& d : oppDefs) if (g_opponent == d.id) od = &d;
+    Atlas& oppAtlas = g_oppAtlases[od->id];
+    loadAtlas(oppAtlas, od->files);
+    loadAtlas(g_gf,{"GF_assets","gf","GF"});
+    std::vector<std::string> dadPre;
+    if (singO>=0) for (auto& p:od->sing) dadPre.push_back(p+DIRN[singO]);
+    else dadPre = od->idle;
+    if(!drawAtlas(oppAtlas,dadPre,300,560,400))
+        character(300, 560, 2, {90, 60, 160}, {240, 200, 170}, singO, beatPhase);
+    if(!drawAtlas(g_gf,{"GF Dancing Beat","GF idle"},640,545,320))
+        character(640, 545, 2, {220, 60, 90}, {240, 200, 170}, -1, beatPhase + 1);
+    std::vector<std::string> bfPre = singP>=0
+        ? std::vector<std::string>{std::string("BF NOTE ")+DIRN[singP], std::string("BF sing ")+DIRN[singP]}
+        : std::vector<std::string>{"BF idle dance","BF idle"};
+    if(!drawAtlas(g_bf,bfPre,980,560,340))
+        character(980, 560, 2, {40, 160, 220}, {240, 200, 170}, singP, beatPhase);
 }
 
 static void render(Game& g) {
-    double now = SDL_GetTicks();
+    double now = SDL_GetTicks(); g_nowMs = now;
+    menuMusic(g.state == State::Title || g.state == State::Menu);
     if (g.state == State::Title) {
         drawStage(now / 300.0, -1, -1);
         textC(W / 2, 120, "FRIDAY NIGHT", 14, {255, 255, 255});
@@ -495,16 +680,30 @@ static void render(Game& g) {
         textC(W / 2, 660, "UNOFFICIAL FAN PORT - BRING YOUR OWN GAME FILES", 3, {170, 170, 200});
     } else if (g.state == State::Menu) {
         rect(0, 0, W, H, {24, 16, 48});
-        textC(W / 2, 50, "FREEPLAY", 10, {255, 209, 102});
+        static const char* diffNames[3] = {"EASY","NORMAL","HARD"};
+        static const char* weekNames[7] = {"WEEK 1 - DADDY DEAREST","WEEK 2 - SPOOKY MONTH","WEEK 3 - PICO","WEEK 4 - MOMMY MUST MURDER","WEEK 5 - RED SNOW","WEEK 6 - HATING SIMULATOR","WEEK 7 - TANKMAN"};
+        textC(W / 2, 50, g.storyMode ? "STORY MODE" : "FREEPLAY", 10, {255, 209, 102});
+        textC(W / 2, 105, std::string("< ") + diffNames[g.diff] + " >", 5, {0,255,255});
+        if (g.storyMode) {
+            for (int i = 0; i < 7; i++) {
+                int y = 170 + i * 62;
+                if (i == g.weekSel) rect(240, y - 8, 800, 48, {255, 209, 102});
+                textC(W / 2, y, weekNames[i], 6, i == g.weekSel ? Color{24,16,48} : Color{255,255,255});
+            }
+            textC(W / 2, 660, "UP/DOWN WEEK - LEFT/RIGHT DIFFICULTY - A PLAY - B BACK", 3, {170,170,200});
+            SDL_RenderPresent(R); return;
+        }
         int first = std::max(0, std::min(g.sel - 5, (int)g.songs.size() - 11));
         for (int i = 0; i < 11 && first + i < (int)g.songs.size(); i++) {
             int idx = first + i;
             int y = 150 + i * 48;
             if (idx == g.sel) rect(240, y - 6, 800, 42, {255, 209, 102});
-            textC(W / 2, y, g.songs[idx].name, 6,
+            auto bit = g.best.find(g.songs[idx].id);
+            std::string label = g.songs[idx].name + (bit != g.best.end() && bit->second > 0 ? "  " + std::to_string(bit->second) : "");
+            textC(W / 2, y, label, 6,
                   idx == g.sel ? Color{24, 16, 48} : Color{255, 255, 255});
         }
-        textC(W / 2, 680, "UP/DOWN SELECT - A/ENTER PLAY - B/ESC BACK", 3, {170, 170, 200});
+        textC(W / 2, 680, "UP/DOWN SONG - LEFT/RIGHT DIFFICULTY - Y STORY - L/R OFFSET " + std::to_string((int)g.offsetMs) + "MS - A PLAY", 3, {170, 170, 200});
     } else if (g.state == State::Play || g.state == State::Results) {
         double beatMs = 60000.0 / g.cur.bpm;
         int singP = -1, singO = -1;
@@ -514,7 +713,7 @@ static void render(Game& g) {
         }
         drawStage(g.posMs / beatMs * 3.14159, singP, singO);
         const int recY = 110, noteSize = 34;
-        const double pxPerMs = 0.45;
+        const double pxPerMs = 0.45 * std::max(0.5, std::min(2.5, g.cur.scroll));
         for (int side = 0; side < 2; side++) {
             int baseX = side == 0 ? 190 : 800;
             for (int l = 0; l < 4; l++) {
@@ -538,6 +737,19 @@ static void render(Game& g) {
                 SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_NONE);
             }
             arrow(x, y, noteSize, n.lane, n.missed ? Color{90, 90, 90} : LANE_COL[n.lane], true);
+        }
+        if (g.posMs - g.judgeAt < 220 && (g.judge == "SICK!" || g.judge == "GOOD")) {
+            int rr = 30 + (int)((g.posMs - g.judgeAt) / 220.0 * 46);
+            for (int l = 0; l < 4; l++) if (g.posMs - g.flash[1][l] < 220) {
+                int x = 800 + l * 110;
+                frame(x - rr, recY - rr, rr * 2, rr * 2, LANE_COL[l], 4);
+            }
+        }
+        if (g.posMs < 0 && g.storyMode) {
+            rect(190, 470, 900, 110, {10, 10, 24, 220});
+            frame(190, 470, 900, 110, {255,255,255}, 3);
+            textC(W/2, 495, g.cur.name, 7, {255,209,102});
+            textC(W/2, 545, "GET READY...", 5, {255,255,255});
         }
         if (g.posMs < 0) {
             int count = 3 - (int)((g.posMs + 2000) / 500);
@@ -597,9 +809,10 @@ int main(int, char**) {
     if (g_audio) SDL_PauseAudioDevice(g_audio, 0);
     Mix_OpenAudio(48000, AUDIO_S16SYS, 2, 2048);
     Mix_Init(MIX_INIT_OGG);
+    IMG_Init(IMG_INIT_PNG);
 
     Game g;
-    g.songs = songList();
+    g.songs = songList(); g.loadBest();
     double last = SDL_GetTicks();
 
     auto laneKey = [](SDL_Keycode k) {
@@ -645,6 +858,15 @@ int main(int, char**) {
             bool navUp = (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_UP) ||
                          (e.type == SDL_CONTROLLERBUTTONDOWN &&
                           e.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP);
+            bool navLeft = (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_LEFT) ||
+                           (e.type == SDL_CONTROLLERBUTTONDOWN &&
+                            e.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_LEFT);
+            bool navRight = (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_RIGHT) ||
+                            (e.type == SDL_CONTROLLERBUTTONDOWN &&
+                             e.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_RIGHT);
+            bool storyBtn = (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_s) ||
+                            (e.type == SDL_CONTROLLERBUTTONDOWN &&
+                             e.cbutton.button == SDL_CONTROLLER_BUTTON_Y);
             bool navDown = (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_DOWN) ||
                            (e.type == SDL_CONTROLLERBUTTONDOWN &&
                             e.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_DOWN);
@@ -665,14 +887,37 @@ int main(int, char**) {
             } else if (down) {
                 if (g.state == State::Title && confirm) g.state = State::Menu;
                 else if (g.state == State::Menu) {
-                    if (navUp) g.sel = (g.sel + (int)g.songs.size() - 1) % (int)g.songs.size();
-                    else if (navDown) g.sel = (g.sel + 1) % (int)g.songs.size();
-                    else if (confirm) g.startSong();
-                    else if (back) g.state = State::Title;
-                } else if (g.state == State::Results && (confirm || back)) g.state = State::Menu;
+                    static const int weekStart[7] = {0,3,5,8,11,13,16};
+                    static const int weekLen[7] = {3,2,3,3,2,3,3};
+                    bool offDown = (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_MINUS) ||
+                        (e.type == SDL_CONTROLLERBUTTONDOWN && e.cbutton.button == SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+                    bool offUp = (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_EQUALS) ||
+                        (e.type == SDL_CONTROLLERBUTTONDOWN && e.cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
+                    if (offDown) g.offsetMs -= 10;
+                    else if (offUp) g.offsetMs += 10;
+                    else if (storyBtn) { g.storyMode = !g.storyMode; playSfx("scrollMenu"); }
+                    else if (navLeft) { g.diff = (g.diff + 2) % 3; playSfx("scrollMenu"); }
+                    else if (navRight) { g.diff = (g.diff + 1) % 3; playSfx("scrollMenu"); }
+                    else if (g.storyMode && navUp) g.weekSel = (g.weekSel + 6) % 7;
+                    else if (g.storyMode && navDown) g.weekSel = (g.weekSel + 1) % 7;
+                    else if (!g.storyMode && navUp) g.sel = (g.sel + (int)g.songs.size() - 1) % (int)g.songs.size();
+                    else if (!g.storyMode && navDown) g.sel = (g.sel + 1) % (int)g.songs.size();
+                    else if (confirm) {
+                        playSfx("confirmMenu");
+                        if (g.storyMode) { g.storyIdx = 0; g.sel = weekStart[g.weekSel]; }
+                        g.startSong();
+                    }
+                    else if (back) { if (g.storyMode) g.storyMode = false; else g.state = State::Title; }
+                } else if (g.state == State::Results && (confirm || back)) {
+                    static const int weekStart[7] = {0,3,5,8,11,13,16};
+                    static const int weekLen[7] = {3,2,3,3,2,3,3};
+                    if (g.storyMode && confirm && g.health > 0 && g.storyIdx + 1 < weekLen[g.weekSel]) {
+                        g.storyIdx++; g.sel = weekStart[g.weekSel] + g.storyIdx; g.startSong();
+                    } else g.state = State::Menu;
+                }
             }
         }
-        double now = SDL_GetTicks();
+        double now = SDL_GetTicks(); g_nowMs = now;
         g.update(now - last);
         last = now;
         render(g);
