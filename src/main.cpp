@@ -4,6 +4,7 @@
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_mixer.h>
 #include <SDL2/SDL_image.h>
+#include <SDL2/SDL_ttf.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -52,7 +53,39 @@ static const std::map<char, const char*>& font() {
     return f;
 }
 static int textW(const std::string& s, int scale) { return (int)s.size() * 4 * scale - scale; }
+// Real game font (VCR OSD Mono from player assets) with bitmap fallback.
+static TTF_Font* g_ttf = nullptr;
+static bool g_ttfTried = false;
+static std::map<std::string,SDL_Texture*> g_textCache;
+static bool drawTtfText(int x,int y,const std::string& s,int scale,Color c){
+    if(!g_ttfTried){ g_ttfTried=true; TTF_Init();
+        const char* paths[]={"sd:/wiiu/apps/funkin/assets/fonts/vcr.ttf",
+            "sd:/wiiu/apps/funkin/assets/preload/fonts/vcr.ttf",
+            "sd:/wiiu/apps/funkin/assets/shared/fonts/vcr.ttf","assets/fonts/vcr.ttf"};
+        for(auto p:paths){ std::ifstream in(p); if(in){ g_ttf=TTF_OpenFont(p,32); if(g_ttf) break; } }
+    }
+    if(!g_ttf) return false;
+    std::string key=s+"|"+std::to_string(scale)+"|"+std::to_string(c.r)+","+std::to_string(c.g)+","+std::to_string(c.b);
+    auto it=g_textCache.find(key);
+    SDL_Texture* tex=nullptr;
+    if(it!=g_textCache.end()) tex=it->second;
+    else {
+        SDL_Color sc{c.r,c.g,c.b,255};
+        SDL_Surface* surf=TTF_RenderText_Solid(g_ttf,s.c_str(),sc);
+        if(!surf) return false;
+        tex=SDL_CreateTextureFromSurface(R,surf); SDL_FreeSurface(surf);
+        if(g_textCache.size()>400) g_textCache.clear();
+        g_textCache[key]=tex;
+    }
+    if(!tex) return false;
+    int tw=0,th=0; SDL_QueryTexture(tex,nullptr,nullptr,&tw,&th);
+    double k=(7.0*scale)/32.0;
+    SDL_Rect dst{x,y,(int)(tw*k),(int)(th*k)};
+    SDL_RenderCopy(R,tex,nullptr,&dst);
+    return true;
+}
 static void text(int x, int y, const std::string& s, int scale, Color c) {
+    if(drawTtfText(x,y,s,scale,c)) return;
     for (size_t i = 0; i < s.size(); i++) {
         char ch = s[i];
         if (ch >= 'a' && ch <= 'z') ch = ch - 'a' + 'A';
@@ -607,14 +640,36 @@ static SDL_Texture* loadStageTex(const std::vector<std::string>& names){
     return nullptr;
 }
 static void drawStageBg(){
-    if(!g_stageTried){ g_stageTried=true;
-        g_stageTex["back"]=loadStageTex({"stageback","stage/stageback","backgrounds/stageback"});
-        g_stageTex["front"]=loadStageTex({"stagefront","stage/stagefront","backgrounds/stagefront"});
-        g_stageTex["curtains"]=loadStageTex({"stagecurtains","stage/stagecurtains"});
+    // Per-week stage art, keyed by opponent; Week 1 stage as fallback.
+    static const std::map<std::string,std::vector<std::vector<std::string>>> stages = {
+        {"dad",{{"stageback","stage/stageback"},{"stagefront","stage/stagefront"},{"stagecurtains","stage/stagecurtains"}}},
+        {"spooky",{{"halloween_bg","spooky/halloween_bg"}}},
+        {"pico",{{"philly/sky"},{"philly/city"},{"philly/street"}}},
+        {"mom",{{"limo/limoSunset"},{"limo/bgLimo"}}},
+        {"parents",{{"christmas/bgWalls"},{"christmas/bgEscalator"},{"christmas/christmasTree"}}},
+        {"monster",{{"christmas/bgWalls"},{"christmas/evilBG"}}},
+        {"senpai",{{"weeb/weebSky"},{"weeb/weebSchool"},{"weeb/weebStreet"}}},
+        {"spirit",{{"weeb/weebSky"},{"weeb/weebSchool"}}},
+        {"tankman",{{"tankman/tankSky"},{"tankman/tankGround"}}},
+        {"darnell",{{"philly/sky"},{"philly/city"},{"philly/street"}}},
+        {"nene",{{"philly/sky"},{"philly/city"},{"philly/street"}}},
+    };
+    auto it=stages.find(g_opponent);
+    if(it==stages.end()) it=stages.find("dad");
+    std::string key=g_opponent;
+    if(!g_stageTex.count(key+"0")){
+        int i=0;
+        for(auto& layer:it->second) g_stageTex[key+std::to_string(i++)]=loadStageTex(layer);
+        if(!g_stageTex[key+"0"] && key!="dad"){
+            int j=0;
+            for(auto& layer:stages.at("dad")) g_stageTex[key+std::to_string(j++)]=loadStageTex(layer);
+        }
     }
-    if(g_stageTex["back"]){ SDL_Rect d{0,0,W,H}; SDL_RenderCopy(R,g_stageTex["back"],nullptr,&d); }
-    if(g_stageTex["front"]){ SDL_Rect d{0,430,W,290}; SDL_RenderCopy(R,g_stageTex["front"],nullptr,&d); }
-    if(g_stageTex["curtains"]){ SDL_Rect d{0,0,W,300}; SDL_RenderCopy(R,g_stageTex["curtains"],nullptr,&d); }
+    for(int i=0;;i++){
+        auto t=g_stageTex.find(key+std::to_string(i));
+        if(t==g_stageTex.end()) break;
+        if(t->second){ SDL_Rect d{0,0,W,H}; SDL_RenderCopy(R,t->second,nullptr,&d); }
+    }
 }
 // Menu music + UI sounds from player-supplied assets.
 static Mix_Music* g_menuMusic = nullptr;
@@ -830,7 +885,7 @@ int main(int, char**) {
     if (g_audio) SDL_PauseAudioDevice(g_audio, 0);
     Mix_OpenAudio(48000, AUDIO_S16SYS, 2, 2048);
     Mix_Init(MIX_INIT_OGG);
-    IMG_Init(IMG_INIT_PNG);
+    IMG_Init(IMG_INIT_PNG); TTF_Init();
 
     Game g;
     g.songs = songList(); g.loadBest();
