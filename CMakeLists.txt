@@ -1,0 +1,24 @@
+cmake_minimum_required(VERSION 3.16)
+project(FunkinWiiU C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_executable(funkin src/main.cpp)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SDL2 REQUIRED sdl2)
+target_include_directories(funkin PRIVATE ${SDL2_INCLUDE_DIRS})
+target_link_directories(funkin PRIVATE ${SDL2_LIBRARY_DIRS})
+target_link_libraries(funkin PRIVATE ${SDL2_LIBRARIES} wut)
+if(COMMAND wut_create_rpx)
+    wut_create_rpx(funkin)
+endif()
+if(COMMAND wut_create_wuhb)
+    wut_create_wuhb(funkin
+        NAME "Friday Night Funkin'"
+        SHORTNAME "Funkin'"
+        AUTHOR "Aurou"
+        ICON meta/icon.png
+        TVSPLASH meta/splash-tv.png
+        DRCSPLASH meta/splash-drc.png
+        CONTENT content
+    )
+endif()

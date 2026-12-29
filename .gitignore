@@ -1,0 +1,5 @@
+build/
+assets/
+*.wuhb
+*.rpx
+meta/*.png
