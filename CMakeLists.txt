@@ -13,8 +13,8 @@ if(COMMAND wut_create_rpx)
 endif()
 if(COMMAND wut_create_wuhb)
     wut_create_wuhb(funkin
-        NAME "Friday Night Funkin'"
-        SHORTNAME "Funkin'"
+        NAME "Friday Night Funkin"
+        SHORTNAME "FunkinU"
         AUTHOR "Aurou"
         ICON meta/icon.png
         TVSPLASH meta/splash-tv.png
