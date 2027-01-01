@@ -53,16 +53,84 @@ static const std::map<char, const char*>& font() {
     return f;
 }
 static int textW(const std::string& s, int scale) { return (int)s.size() * 4 * scale - scale; }
+// Asset roots. On Wii U the SD card is NOT "sd:/" (that is the Wii prefix);
+// wut mounts it at /vol/external01 (also reachable as fs:/vol/external01).
+// Search every plausible spot the player may have dropped the assets folder,
+// so a correct copy is found even if it is one folder off from the docs.
+static bool fileExists(const std::string& p){ std::ifstream f(p); return f.good(); }
+static const std::vector<std::string>& assetBases(){
+    static const std::vector<std::string> bases = {
+        "/vol/external01/wiiu/apps/funkin/assets/",
+        "fs:/vol/external01/wiiu/apps/funkin/assets/",
+        "sd:/wiiu/apps/funkin/assets/",
+        "/vol/external01/wiiu/apps/FunkinU/assets/",
+        "fs:/vol/external01/wiiu/apps/FunkinU/assets/",
+        "/vol/external01/wiiu/apps/assets/",
+        "fs:/vol/external01/wiiu/apps/assets/",
+        "/vol/external01/assets/",
+        "fs:/vol/external01/assets/",
+        "assets/",
+        "/vol/content/assets/",
+        "fs:/vol/content/assets/",
+    };
+    return bases;
+}
+static const char* const* assetLibs(int& n){
+    static const char* libs[]={"","preload/","shared/","week1/","week2/","week3/","week4/","week5/","week6/","week7/","weekend/"};
+    n = (int)(sizeof(libs)/sizeof(libs[0])); return libs;
+}
+// Find rel (e.g. "images/characters/BOYFRIEND.png") under any base+library.
+static std::string findInAssets(const std::string& rel){
+    int n; const char* const* libs = assetLibs(n);
+    for(auto& base: assetBases()) for(int i=0;i<n;i++){
+        std::string p = base + libs[i] + rel;
+        if(fileExists(p)) return p;
+    }
+    return "";
+}
+// Boot diagnostic: which of the real-game pieces can we actually see?
+// Shown on the title screen so demo fallback is never silent again.
+struct AssetStatus{ bool checked=false; int found=0; int total=6; std::string base; };
+static AssetStatus g_assetStatus;
+static const AssetStatus& assetStatus(){
+    if(g_assetStatus.checked) return g_assetStatus;
+    g_assetStatus.checked = true;
+    const char* probes[] = {
+        "data/songs/bopeebo/bopeebo-chart.json",
+        "songs/bopeebo/Inst.ogg",
+        "images/characters/BOYFRIEND.png",
+        "images/NOTE_assets.png",
+        "images/stageback.png",
+        "fonts/vcr.ttf",
+    };
+    const char* alts[] = {
+        "data/bopeebo/bopeebo.json",
+        "songs/bopeebo/Inst.ogg",
+        "images/BOYFRIEND.png",
+        "images/characters/NOTE_assets.png",
+        "images/stage/stageback.png",
+        "fonts/vcr.ttf",
+    };
+    for(int i=0;i<g_assetStatus.total;i++){
+        std::string hit = findInAssets(probes[i]);
+        if(hit.empty()) hit = findInAssets(alts[i]);
+        if(!hit.empty()){
+            g_assetStatus.found++;
+            if(g_assetStatus.base.empty()){
+                for(auto& b: assetBases()) if(hit.rfind(b,0)==0){ g_assetStatus.base=b; break; }
+            }
+        }
+    }
+    return g_assetStatus;
+}
 // Real game font (VCR OSD Mono from player assets) with bitmap fallback.
 static TTF_Font* g_ttf = nullptr;
 static bool g_ttfTried = false;
 static std::map<std::string,SDL_Texture*> g_textCache;
 static bool drawTtfText(int x,int y,const std::string& s,int scale,Color c){
     if(!g_ttfTried){ g_ttfTried=true; TTF_Init();
-        const char* paths[]={"sd:/wiiu/apps/funkin/assets/fonts/vcr.ttf",
-            "sd:/wiiu/apps/funkin/assets/preload/fonts/vcr.ttf",
-            "sd:/wiiu/apps/funkin/assets/shared/fonts/vcr.ttf","assets/fonts/vcr.ttf"};
-        for(auto p:paths){ std::ifstream in(p); if(in){ g_ttf=TTF_OpenFont(p,32); if(g_ttf) break; } }
+        std::string p = findInAssets("fonts/vcr.ttf");
+        if(!p.empty()) g_ttf=TTF_OpenFont(p.c_str(),32);
     }
     if(!g_ttf) return false;
     std::string key=s+"|"+std::to_string(scale)+"|"+std::to_string(c.r)+","+std::to_string(c.g)+","+std::to_string(c.b);
@@ -292,18 +360,10 @@ static std::vector<Song> songList() {
 // Try to load a real chart from the SD card layout:
 //   assets/data/<id>/<id>.json   (legacy)  or  <id>-hard.json etc.
 static bool tryLoadChart(Song& song, int diff = 1) {
-    const char* roots[] = {"assets/data/", "sd:/wiiu/apps/funkin/assets/data/",
-                           "/vol/content/assets/data/",
-                           "sd:/wiiu/apps/funkin/assets/preload/data/",
-                           "sd:/wiiu/apps/funkin/assets/week1/data/",
-                           "sd:/wiiu/apps/funkin/assets/week2/data/",
-                           "sd:/wiiu/apps/funkin/assets/week3/data/",
-                           "sd:/wiiu/apps/funkin/assets/week4/data/",
-                           "sd:/wiiu/apps/funkin/assets/week5/data/",
-                           "sd:/wiiu/apps/funkin/assets/week6/data/",
-                           "sd:/wiiu/apps/funkin/assets/week7/data/",
-                           "sd:/wiiu/apps/funkin/assets/weekend/data/"};
-    for (const char* root : roots) {
+    std::vector<std::string> roots;
+    { int ln; const char* const* libs = assetLibs(ln);
+      for(auto& b: assetBases()) for(int i=0;i<ln;i++) roots.push_back(b + libs[i] + "data/"); }
+    for (const std::string& rootStr : roots) { const char* root = rootStr.c_str();
         std::string base = std::string(root) + song.id + "/" + song.id;
         const char* sufs[3][4] = {{"-easy.json",".json","-normal.json","-hard.json"},
                                    {".json","-normal.json","-hard.json","-easy.json"},
@@ -333,18 +393,10 @@ static Mix_Chunk* g_voicesOpp = nullptr;
 static bool g_realAudio = false;
 static bool g_audioStarted = false;
 static std::string findSongFile(const std::string& id, const std::string& file) {
-    const char* roots[] = {"assets/songs/", "sd:/wiiu/apps/funkin/assets/songs/",
-                           "/vol/content/assets/songs/",
-                           "sd:/wiiu/apps/funkin/assets/preload/songs/",
-                           "sd:/wiiu/apps/funkin/assets/week1/songs/",
-                           "sd:/wiiu/apps/funkin/assets/week2/songs/",
-                           "sd:/wiiu/apps/funkin/assets/week3/songs/",
-                           "sd:/wiiu/apps/funkin/assets/week4/songs/",
-                           "sd:/wiiu/apps/funkin/assets/week5/songs/",
-                           "sd:/wiiu/apps/funkin/assets/week6/songs/",
-                           "sd:/wiiu/apps/funkin/assets/week7/songs/",
-                           "sd:/wiiu/apps/funkin/assets/weekend/songs/"};
-    for (const char* root : roots) {
+    std::vector<std::string> roots;
+    { int ln; const char* const* libs = assetLibs(ln);
+      for(auto& b: assetBases()) for(int i=0;i<ln;i++) roots.push_back(b + libs[i] + "songs/"); }
+    for (const std::string& rootStr : roots) { const char* root = rootStr.c_str();
         std::string p = std::string(root) + id + "/" + file;
         std::ifstream in(p);
         if (in) return p;
@@ -426,14 +478,14 @@ struct Game {
     int weekSel = 0, storyIdx = 0;
     std::map<std::string,int> best;
     void loadBest() {
-        for (const char* p : {"sd:/wiiu/apps/funkin/scores.txt", "scores.txt"}) {
+        for (const char* p : {"/vol/external01/wiiu/apps/funkin/scores.txt", "fs:/vol/external01/wiiu/apps/funkin/scores.txt", "sd:/wiiu/apps/funkin/scores.txt", "scores.txt"}) {
             std::ifstream in(p); std::string id; int sc;
             while (in >> id >> sc) best[id] = sc;
             if (!best.empty()) return;
         }
     }
     void saveBest() {
-        for (const char* p : {"sd:/wiiu/apps/funkin/scores.txt", "scores.txt"}) {
+        for (const char* p : {"/vol/external01/wiiu/apps/funkin/scores.txt", "fs:/vol/external01/wiiu/apps/funkin/scores.txt", "sd:/wiiu/apps/funkin/scores.txt", "scores.txt"}) {
             std::ofstream out(p);
             if (!out) continue;
             for (auto& kv : best) out << kv.first << " " << kv.second << "\n";
@@ -552,16 +604,14 @@ static Atlas g_bf, g_dad, g_gf, g_notes;
 static std::map<std::string,Atlas> g_oppAtlases;
 static double g_nowMs = 0;
 static std::string lowerStr(std::string v){ for(char&c:v) c=tolower((unsigned char)c); return v; }
-static bool fileExists(const std::string& p){ std::ifstream f(p); return f.good(); }
 static int xmlAttrInt(const std::string& tag,const char* key,int dflt){
     std::string k=std::string(key)+"=\""; size_t p=tag.find(k);
     if(p==std::string::npos) return dflt; return std::atoi(tag.c_str()+p+k.size());
 }
 static void loadAtlas(Atlas& a, const std::vector<std::string>& names){
     if(a.tried) return; a.tried=true;
-    const char* libs[]={"","preload/","shared/","week1/","week2/","week3/","week4/","week5/","week6/","week7/","weekend/"};
-    const char* bases[]={"sd:/wiiu/apps/funkin/assets/","assets/","/vol/content/assets/"};
-    for(auto base:bases) for(auto lib:libs) for(auto& nm:names) for(const char* sub:{"images/characters/","images/"}){
+    int ln; const char* const* libs = assetLibs(ln);
+    for(auto& base:assetBases()) for(int li=0;li<ln;li++) for(auto& nm:names) for(const char* sub:{"images/characters/","images/"}){ const char* lib=libs[li];
         std::string png=std::string(base)+lib+sub+nm+".png";
         std::string xml=std::string(base)+lib+sub+nm+".xml";
         if(!fileExists(png)||!fileExists(xml)) continue;
@@ -631,9 +681,8 @@ static bool drawNoteSprite(int lane,int cx,int cy,int size,bool receptor,bool li
 static std::map<std::string,SDL_Texture*> g_stageTex;
 static bool g_stageTried = false;
 static SDL_Texture* loadStageTex(const std::vector<std::string>& names){
-    const char* libs[]={"","preload/","shared/","week1/","week2/","week3/","week4/","week5/","week6/","week7/","weekend/"};
-    const char* bases[]={"sd:/wiiu/apps/funkin/assets/","assets/","/vol/content/assets/"};
-    for(auto base:bases) for(auto lib:libs) for(auto& nm:names){
+    int ln; const char* const* libs = assetLibs(ln);
+    for(auto& base:assetBases()) for(int li=0;li<ln;li++) for(auto& nm:names){ const char* lib=libs[li];
         std::string p=std::string(base)+lib+"images/"+nm+".png";
         if(fileExists(p)){ SDL_Texture* t=IMG_LoadTexture(R,p.c_str()); if(t) return t; }
     }
@@ -676,10 +725,9 @@ static Mix_Music* g_menuMusic = nullptr;
 static bool g_menuTried = false, g_menuPlaying = false;
 static std::map<std::string,Mix_Chunk*> g_sfx;
 static std::string findAssetFile(const std::string& rel){
-    const char* libs[]={"","preload/","shared/","week1/","week7/","weekend/"};
-    const char* bases[]={"sd:/wiiu/apps/funkin/assets/","assets/","/vol/content/assets/"};
-    for(auto base:bases) for(auto lib:libs){
-        std::string p=std::string(base)+lib+rel;
+    int ln; const char* const* libs = assetLibs(ln);
+    for(auto& base:assetBases()) for(int li=0;li<ln;li++){
+        std::string p=base+libs[li]+rel;
         if(fileExists(p)) return p;
     }
     return "";
@@ -753,6 +801,17 @@ static void render(Game& g) {
         textC(W / 2, 340, "WII U EDITION", 8, {0, 255, 255});
         if ((int)(now / 500) % 2 == 0)
             textC(W / 2, 470, "PRESS START / ENTER", 6, {255, 255, 255});
+        { const AssetStatus& as = assetStatus();
+          if(as.found==0){
+              rect(140, 540, 1000, 96, {90, 16, 16});
+              frame(140, 540, 1000, 96, {255, 90, 90}, 3);
+              textC(W/2, 556, "ASSETS NOT FOUND - DEMO MODE ONLY", 5, {255, 200, 200});
+              textC(W/2, 596, "PUT ASSETS FOLDER IN SD:/WIIU/APPS/FUNKIN/ASSETS", 3, {255, 255, 255});
+          } else {
+              textC(W/2, 560, "REAL ASSETS FOUND " + std::to_string(as.found) + "/" + std::to_string(as.total), 4,
+                    as.found==as.total ? Color{120,255,140} : Color{255,209,102});
+              if(!as.base.empty()) textC(W/2, 596, as.base, 2, {170,170,200});
+          } }
         textC(W / 2, 660, "UNOFFICIAL FAN PORT - BRING YOUR OWN GAME FILES", 3, {170, 170, 200});
     } else if (g.state == State::Menu) {
         rect(0, 0, W, H, {24, 16, 48});
